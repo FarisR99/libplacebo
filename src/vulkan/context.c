@@ -1715,6 +1715,8 @@ pl_vulkan pl_vulkan_import(pl_log log, const struct pl_vulkan_import_params *par
     // Load all of the optional functions from the extensions enabled
     for (int i = 0; i < PL_ARRAY_SIZE(vk_device_extensions); i++) {
         const struct vk_ext *ext = &vk_device_extensions[i];
+        if (!vk_ext_features_enabled(ext->name, &vk->features))
+            continue;
         uint32_t core_ver = vk_ext_promoted_ver(ext->name);
         if (core_ver && vk->api_ver >= core_ver) {
             for (const struct vk_fun *f = ext->funs; f && f->name; f++)
@@ -1729,6 +1731,9 @@ pl_vulkan pl_vulkan_import(pl_log log, const struct pl_vulkan_import_params *par
             }
         }
     }
+
+    for (int i = 0; i < params->num_extensions; i++)
+        PL_ARRAY_APPEND(vk->alloc, vk->exts, params->extensions[i]);
 
     uint32_t qfnum = 0;
     vk->GetPhysicalDeviceQueueFamilyProperties(vk->physd, &qfnum, NULL);

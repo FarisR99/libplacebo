@@ -1266,10 +1266,15 @@ const struct pl_opt_t pl_option_list[] = {
     OPT_PRESET("frame_interp_preset", "Frame interpolation preset", frame_interp_params, LIST(
                {"default", &pl_frame_interp_default_params})),
     OPT_ENUM("frame_interp_algo", "Frame interpolation algorithm", frame_interp_params.algo, LIST(
+             {"gather",         PL_FRAME_INTERP_GATHER},
              {"global_motion",  PL_FRAME_INTERP_GLOBAL_MOTION},
              {"visualize",      PL_FRAME_INTERP_VISUALIZE},
              {"quality",        PL_FRAME_INTERP_QUALITY},
              {"occlusion",      PL_FRAME_INTERP_OCCLUSION})),
+    OPT_FLOAT("frame_interp_strength", "Frame interpolation strength",
+              frame_interp_params.strength, .min = -1.0, .max = 1.0),
+    OPT_INT("frame_interp_trace_steps", "Gather interpolation trace steps",
+            frame_interp_params.trace_steps, .min = 0, .max = 16),
     OPT_INT("motion_block_size_coarse", "Motion estimation block size",
             frame_interp_params.motion.block_size_coarse, .min = 2, .max = 64),
     OPT_INT("motion_block_size_fine", "Motion estimation block size (refined)",
@@ -1280,6 +1285,10 @@ const struct pl_opt_t pl_option_list[] = {
             frame_interp_params.motion.search_radius_coarse, .max = 32),
     OPT_INT("motion_search_radius_fine", "Motion estimation search radius (fine)",
             frame_interp_params.motion.search_radius_fine, .max = 32),
+    OPT_FLOAT("motion_inpaint_threshold", "Motion estimation inpaint threshold",
+              frame_interp_params.motion.inpaint_threshold, .max = 1.0),
+    OPT_FLOAT("motion_scale", "Motion estimation resolution scale",
+              frame_interp_params.motion.scale, .min = 0.5, .max = 1.0),
 
     // Misc renderer settings
     OPT_NAMED("error_diffusion", "Error diffusion kernel", params.error_diffusion,
@@ -1304,6 +1313,7 @@ const struct pl_opt_t pl_option_list[] = {
     OPT_FLOAT("background_transparency", "Background color transparency", params.background_transparency, .max = 1),
     OPT_BOOL("skip_target_clearing", "Skip target clearing", params.skip_target_clearing, .deprecated = true),
     OPT_FLOAT("corner_rounding", "Corner rounding", params.corner_rounding, .max = 1.0),
+    OPT_FLOAT("edge_feather", "Edge feather width (in pixels)", params.edge_feather),
     OPT_FLOAT("transparency", "Image transparency", params.transparency, .max = 1.0),
     OPT_BOOL("blend_against_tiles", "Blend against tiles", params.blend_against_tiles, .deprecated = true),
     OPT_FLOAT("tile_color_hi_r", "Bright tile R", params.tile_colors[0][0], .max = 1.0),
