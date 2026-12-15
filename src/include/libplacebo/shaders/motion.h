@@ -33,12 +33,6 @@ enum pl_motion_direction {
     PL_MOTION_BOTH = PL_MOTION_FORWARD | PL_MOTION_BACKWARD,
 };
 
-// Additional motion estimation outputs to compute, besides the
-// flow vectors themselves.
-enum pl_motion_feature {
-    PL_MOTION_GLOBAL    = 1 << 0,   // pl_motion_get_global()
-};
-
 // Tunable parameters. Kept separate from the per-call inputs so that callers
 // can reuse unchanging configurations.
 //
@@ -67,13 +61,18 @@ struct pl_motion_estimate_params {
     int search_radius_coarse;
     int search_radius_fine;
 
-    // If nonzero, vectors whose visibility is below this threshold are blended
-    // with those of more visible content around them. Valid range is [0,1].
+    // If nonzero, vectors whose quality is below this threshold are blended
+    // with those of higher quality around them. Valid range is [0,1].
     float inpaint_threshold;
 
     // If set below 1.0, estimate motion at a reduced scale. Useful as a
     // speed vs quality trade-off. Must be in the range [0.5, 1.0].
     float scale;
+
+    // Radius over which the flow quality is averaged, as a fraction of the
+    // frame height. A setting of 0.0 is equivalent to no smoothing, while
+    // a setting of 1.0 collapses to a single global quality score.
+    float quality_radius;
 };
 
 #define PL_MOTION_ESTIMATE_DEFAULTS                                            \
@@ -83,7 +82,8 @@ struct pl_motion_estimate_params {
     .search_radius_coarse   = 4,                                               \
     .search_radius_fine     = 1,                                               \
     .inpaint_threshold      = 0.35,                                            \
-    .scale                  = 1.0,
+    .scale                  = 1.0,                                             \
+    .quality_radius         = 6.25e-2,
 
 #define pl_motion_estimate_params(...)                                         \
     (&(struct pl_motion_estimate_params) {                                     \
@@ -119,9 +119,6 @@ struct pl_motion_estimate_input {
 
     // Direction(s) of flow to compute. Must be non-zero.
     enum pl_motion_direction direction;
-
-    // Optional extra set of features to compute.
-    enum pl_motion_feature features;
 
     // Persistent state. This is owned by the caller and must be freed using
     // `pl_shader_obj_destroy`. May point at NULL on first use.
@@ -160,8 +157,9 @@ PL_API void pl_motion_reset(pl_shader_obj state);
 //   .z   The quality of the vector, from 1.0 for high quality to 0.0 for low
 //        quality vectors. Occluded vectors also have a lowered quality.
 //
-//   .w   How likely the source content of the vector is to be visible in the
-//        target frame, from 1.0 for visible to 0.0 for occluded content.
+//   .w   How much of the vector was found at its own position, rather than
+//        filled in from the coarser levels around it, from 1.0 for found to
+//        0.0 for filled in vectors.
 //
 // Warning: The scale of the flow field may not match the scale of the input
 // frames, and should be multiplied by the factors from pl_motion_scale().
@@ -174,42 +172,12 @@ PL_API void pl_motion_reset(pl_shader_obj state);
 PL_API pl_tex pl_motion_get_flow(pl_shader_obj state,
                                  enum pl_motion_direction dir);
 
-// Returns the buffer holding the global motion model of the frame pair, or
-// NULL. The returned buffer is owned by the state object.
-//
-// The corresponding (PL_DESC_BUF_STORAGE) layout is:
-//
-//     layout(std430) buffer {
-//         mat2  global_matrix;     // offset 0
-//         vec2  global_offset;     // offset 16
-//         float global_confidence; // offset 24
-//     };
-//
-// The global motion vector at a position `p` of the frame, in normalized
-// coordinates from -1.0 to 1.0, is `global_matrix * p + global_offset`. It
-// points from frame A to frame B; negate it for the backward direction.
-//
-// `global_confidence` is the mean quality of the (non-occluded) vectors.
-//
-// See pl_motion_get_flow(), pl_motion_scale(), PL_MOTION_GLOBAL.
-PL_API pl_buf pl_motion_get_global_buf(pl_shader_obj state);
-
 // Returns the scaling factors to adapt the flow field (as returned by
-// `pl_motion_get_flow` and `pl_motion_get_global{,_buf}`) to an arbitrary
-// frame of size `w x h`.
+// `pl_motion_get_flow`) to an arbitrary frame of size `w x h`.
 //
 // Returns false if no motion has been estimated.
 PL_API bool pl_motion_scale(pl_shader_obj state, int w, int h,
                             float *scale_x, float *scale_y);
-
-// Helper to read and access the last global motion buffer from the GPU.
-// Returns the global motion at the center of the frame (`global_offset`),
-// or false if no global motion is available.
-//
-// Note: This will block until the result is available, and should therefore
-// be avoided except as a debugging aid.
-PL_API bool pl_motion_get_global(pl_shader_obj state, float *out_x,
-                                 float *out_y, float *out_confidence);
 
 // Algorithm used for frame interpolation when enabled.
 enum pl_frame_interp_algo {
@@ -217,26 +185,27 @@ enum pl_frame_interp_algo {
     // estimated locally at its position.
     PL_FRAME_INTERP_GATHER = 0,
 
-    // A naive frame mixing algorithm that simply samples from the source
-    // frames, offset by the global motion vector. Should be avoided for
-    // anything except static pans.
-    PL_FRAME_INTERP_GLOBAL_MOTION,
-
-    // --- Debugging aids to visualize the flow field and metadata
-
-    // Visualize the flow field using the Middlebury color wheel, with the
-    // flow quality as saturation.
+    // Debugging aid to visualize the flow field or its metadata, as selected
+    // by `pl_frame_interp_params.visualize`.
     PL_FRAME_INTERP_VISUALIZE,
 
-    // Visualize the flow quality of the forward and backward fields, in
-    // magenta and cyan respectively.
-    PL_FRAME_INTERP_QUALITY,
-
-    // Visualize the occlusion maps of the forward and backward fields, in
-    // magenta and cyan respectively.
-    PL_FRAME_INTERP_OCCLUSION,
-
     PL_FRAME_INTERP_ALGO_COUNT,
+};
+
+// What to draw for PL_FRAME_INTERP_VISUALIZE.
+enum pl_motion_visualize_mode {
+    // The flow field (.xy), using the Middlebury color wheel, with the
+    // magnitude of the motion as saturation.
+    PL_MOTION_VISUALIZE_FLOW = 0,
+
+    // The (low passed) regional flow quality of the frame pair.
+    PL_MOTION_VISUALIZE_QUALITY,
+
+    // The raw vector quality maps of the forward and backward fields (.z),
+    // in magenta and cyan respectively.
+    PL_MOTION_VISUALIZE_OCCLUSION,
+
+    PL_MOTION_VISUALIZE_MODE_COUNT,
 };
 
 struct pl_frame_interp_params {
@@ -267,6 +236,11 @@ struct pl_frame_interp_params {
     //
     // A value of 0 disables this. Odd numbers are recommended.
     int trace_steps;
+
+    // --- PL_FRAME_INTERP_VISUALIZE only
+
+    // What to visualize.
+    enum pl_motion_visualize_mode visualize;
 };
 
 #define PL_FRAME_INTERP_DEFAULTS                                               \
@@ -278,8 +252,11 @@ struct pl_frame_interp_params {
 #define pl_frame_interp_params(...)                                            \
     (&(struct pl_frame_interp_params) {PL_FRAME_INTERP_DEFAULTS __VA_ARGS__})
 
-PL_API extern const struct pl_frame_interp_params
-    pl_frame_interp_default_params;
+// Default parameters, tuned for the maximum visual quality.
+PL_API extern const struct pl_frame_interp_params pl_frame_interp_default_params;
+
+// Fast parameters. Use these if the default parameters are too slow.
+PL_API extern const struct pl_frame_interp_params pl_frame_interp_fast_params;
 
 // Per-call inputs.
 struct pl_frame_interp_input {

@@ -430,15 +430,24 @@ void update_settings(struct plplay *p, const struct pl_frame *target)
 
             static const char *interp_algos[PL_FRAME_INTERP_ALGO_COUNT] = {
                 [PL_FRAME_INTERP_GATHER]        = "Pixel gather",
-                [PL_FRAME_INTERP_GLOBAL_MOTION] = "Global motion",
-                [PL_FRAME_INTERP_VISUALIZE]     = "Visualize motion vectors",
-                [PL_FRAME_INTERP_QUALITY]       = "Visualize quality",
-                [PL_FRAME_INTERP_OCCLUSION]     = "Visualize occlusion",
+                [PL_FRAME_INTERP_VISUALIZE]     = "Visualize",
             };
 
             nk_label(nk, "Algorithm", NK_TEXT_LEFT);
             ipar->algo = nk_combo(nk, interp_algos, PL_FRAME_INTERP_ALGO_COUNT,
                                   ipar->algo, 16, nk_vec2(nk_widget_width(nk), 300));
+
+            if (ipar->algo == PL_FRAME_INTERP_VISUALIZE) {
+                static const char *vis_modes[PL_MOTION_VISUALIZE_MODE_COUNT] = {
+                    [PL_MOTION_VISUALIZE_FLOW]      = "Motion vectors",
+                    [PL_MOTION_VISUALIZE_QUALITY]   = "Quality",
+                    [PL_MOTION_VISUALIZE_OCCLUSION] = "Occlusion",
+                };
+
+                nk_label(nk, "Visualize", NK_TEXT_LEFT);
+                ipar->visualize = nk_combo(nk, vis_modes, PL_MOTION_VISUALIZE_MODE_COUNT,
+                                           ipar->visualize, 16, nk_vec2(nk_widget_width(nk), 300));
+            }
 
             nk_label(nk, "Pyramid levels:", NK_TEXT_LEFT);
             auto_property_int(nk, 0, 0, &mpar->pyramid_levels, 16, 1, 1);
@@ -452,13 +461,25 @@ void update_settings(struct plplay *p, const struct pl_frame *target)
                             &mpar->search_radius_coarse, 32, 1, 1);
             nk_property_int(nk, "Fine search radius", 0,
                             &mpar->search_radius_fine, 32, 1, 1);
-            nk_property_float(nk, "Inpaint threshold", 0.0,
-                              &mpar->inpaint_threshold, 1.0, 0.05, 0.01);
             nk_property_float(nk, "Resolution scale", 0.5, &mpar->scale,
                               1.0, 0.10, 0.01);
+            float radius_pct = mpar->quality_radius * 100.0f;
+            nk_property_float(nk, "Quality radius (%)", 0.0, &radius_pct, 100.0,
+                              0.5, 0.1);
+            mpar->quality_radius = radius_pct / 100.0f;
+            nk_property_float(nk, "Inpaint threshold", 0.0,
+                              &mpar->inpaint_threshold, 1.0, 0.05, 0.01);
             nk_property_float(nk, "Strength", -1.0, &ipar->strength, 1.0,
                               0.05, 0.01);
-            nk_property_int(nk, "Trace steps", 0, &ipar->trace_steps, 16, 1, 1);
+
+            switch (ipar->algo) {
+            case PL_FRAME_INTERP_GATHER:
+                nk_property_int(nk, "Trace steps", 0, &ipar->trace_steps, 16, 1, 1);
+                break;
+            default:
+                break;
+            }
+
             nk_tree_pop(nk);
         }
 

@@ -217,6 +217,35 @@ static void pl_test_roundtrip(pl_gpu gpu, pl_tex tex[2],
         REQUIRE_MEMEQ(src, dst, bytes);
     }
 
+    // Test flipped blits. Flipped in every dimension.
+    pl_rect3d rc = {0, 0, 0, tex[0]->params.w, tex[0]->params.h, tex[0]->params.d};
+    pl_rect3d flipped = {rc.x1, rc.y1, rc.z1, rc.x0, rc.y0, rc.z0};
+    for (int i = 0; dst_tex == tex[1] && i < 2; i++) {
+        pl_tex_clear_ex(gpu, tex[1], (union pl_clear_color){0});
+        pl_tex_blit(gpu, &(struct pl_tex_blit_params) {
+            .src = tex[0],
+            .dst = tex[1],
+            .src_rc = i ? flipped : rc,
+            .dst_rc = i ? rc : flipped,
+        });
+
+        REQUIRE(pl_tex_download(gpu, &(struct pl_tex_transfer_params){
+            .tex = tex[1],
+            .ptr = dst,
+        }));
+
+        // Such a blit may convert the values. SNORM has two encodings of -1.0,
+        // and denormal floats may get flushed to zero
+        if (fmt->type == PL_FMT_SNORM || fmt->type == PL_FMT_FLOAT)
+            continue;
+
+        for (int n = 0; n < texels; n++) {
+            REQUIRE_MEMEQ(&src[n * fmt->texel_size],
+                          &dst[(texels - 1 - n) * fmt->texel_size],
+                          fmt->texel_size);
+        }
+    }
+
     // Exercise timer queries
     (void) pl_timer_query(gpu, ul);
     (void) pl_timer_query(gpu, dl);
@@ -3020,17 +3049,11 @@ static void pl_motion_tests(pl_gpu gpu)
             .a          = frame[0],
             .b          = frame[1],
             .direction  = PL_MOTION_BOTH,
-            .features   = PL_MOTION_GLOBAL,
             .state      = &state,
         ), pl_motion_estimate_params( .scale = scale )));
 
         float fs_x, fs_y;
         REQUIRE(pl_motion_scale(state, W, H, &fs_x, &fs_y));
-
-        float gx, gy;
-        REQUIRE(pl_motion_get_global(state, &gx, &gy, NULL));
-        REQUIRE_FEQ(fs_x * gx - DX, 0.0, 0.1);
-        REQUIRE_FEQ(fs_y * gy - DY, 0.0, 0.1);
 
         for (int i = 0; i < 2; i++) {
             enum pl_motion_direction dir = i ? PL_MOTION_BACKWARD : PL_MOTION_FORWARD;
@@ -3062,6 +3085,9 @@ static void pl_motion_tests(pl_gpu gpu)
     }
 
     for (enum pl_frame_interp_algo algo = 0; algo < PL_FRAME_INTERP_ALGO_COUNT; algo++) {
+        if (algo == PL_FRAME_INTERP_VISUALIZE)
+            continue; // not a real interpolation mode
+
         printf("- test pl_shader_frame_interp algo %d\n", (int) algo);
         pl_shader sh = pl_dispatch_begin(dp);
         REQUIRE(pl_shader_frame_interp(sh, pl_frame_interp_input(
@@ -3082,29 +3108,34 @@ static void pl_motion_tests(pl_gpu gpu)
             .ptr = data,
         )));
 
-        switch (algo) {
-        case PL_FRAME_INTERP_GATHER:
-            // The vectors near the edges come from content that leaves the
-            // frame, so they are not exact
-            for (int y = 2 * abs(DX); y < H - 2 * abs(DX); y++) {
-                for (int x = 2 * abs(DX); x < W - 2 * abs(DX); x++)
-                    REQUIRE_FEQ(data[y][x], motion_pattern(0.5f, x, y), 1e-3);
-            }
-            break;
-        case PL_FRAME_INTERP_GLOBAL_MOTION:
-            // Near the edges, one of the two source samples falls offscreen
-            for (int y = abs(DY) / 2; y < H - abs(DY) / 2; y++) {
-                for (int x = abs(DX) / 2; x < W - abs(DX) / 2; x++)
-                    REQUIRE_FEQ(data[y][x], motion_pattern(0.5f, x, y), 1e-4);
-            }
-            break;
-        case PL_FRAME_INTERP_VISUALIZE:
-        case PL_FRAME_INTERP_QUALITY:
-        case PL_FRAME_INTERP_OCCLUSION:
-            break;
-        case PL_FRAME_INTERP_ALGO_COUNT:
-            pl_unreachable();
+        // The vectors near the edges come from content that leaves the
+        // frame, so they are not exact
+        for (int y = 2 * abs(DX); y < H - 2 * abs(DX); y++) {
+            for (int x = 2 * abs(DX); x < W - 2 * abs(DX); x++)
+                REQUIRE_FEQ(data[y][x], motion_pattern(0.5f, x, y), 1e-3);
         }
+        break;
+    }
+
+    for (enum pl_motion_visualize_mode mode = 0; mode < PL_MOTION_VISUALIZE_MODE_COUNT; mode++) {
+        printf("- test pl_shader_frame_interp visualize mode %d\n", (int) mode);
+        pl_shader sh = pl_dispatch_begin(dp);
+        REQUIRE(pl_shader_frame_interp(sh, pl_frame_interp_input(
+            .gpu        = gpu,
+            .dispatch   = dp,
+            .state      = &state,
+            .a          = frame[0],
+            .b          = frame[1],
+            .t          = 0.5f,
+            .out_color  = pl_color_space_srgb,
+        ), pl_frame_interp_params(
+            .algo       = PL_FRAME_INTERP_VISUALIZE,
+            .visualize  = mode,
+        )));
+        REQUIRE(pl_dispatch_finish(dp, pl_dispatch_params(
+            .shader = &sh,
+            .target = fbo,
+        )));
     }
 
     pl_shader_obj_destroy(&state);
