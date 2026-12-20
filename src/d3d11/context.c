@@ -17,17 +17,10 @@
 
 #include "gpu.h"
 
-// Windows 8 enum value, not present in mingw-w64 v7
-#define DXGI_ADAPTER_FLAG_SOFTWARE (2)
-
 const struct pl_d3d11_params pl_d3d11_default_params = { PL_D3D11_DEFAULTS };
 
 static INIT_ONCE d3d11_once = INIT_ONCE_STATIC_INIT;
 static PFN_D3D11_CREATE_DEVICE pD3D11CreateDevice = NULL;
-static __typeof__(&CreateDXGIFactory1) pCreateDXGIFactory1 = NULL;
-#ifdef PL_HAVE_DXGI_DEBUG
-static __typeof__(&DXGIGetDebugInterface) pDXGIGetDebugInterface = NULL;
-#endif
 
 static void d3d11_load(void)
 {
@@ -41,20 +34,6 @@ static void d3d11_load(void)
             pD3D11CreateDevice = (void *)
                 GetProcAddress(d3d11, "D3D11CreateDevice");
         }
-
-        HMODULE dxgi = LoadLibraryW(L"dxgi.dll");
-        if (dxgi) {
-            pCreateDXGIFactory1 = (void *)
-                GetProcAddress(dxgi, "CreateDXGIFactory1");
-        }
-
-#ifdef PL_HAVE_DXGI_DEBUG
-        HMODULE dxgi_debug = LoadLibraryW(L"dxgidebug.dll");
-        if (dxgi_debug) {
-            pDXGIGetDebugInterface = (void *)
-                GetProcAddress(dxgi_debug, "DXGIGetDebugInterface");
-        }
-#endif
     }
 
     InitOnceComplete(&d3d11_once, 0, NULL);
@@ -91,59 +70,6 @@ static int get_feature_levels(int max_fl, int min_fl,
     return len;
 }
 
-static bool is_null_luid(LUID luid)
-{
-    return luid.LowPart == 0 && luid.HighPart == 0;
-}
-
-static IDXGIAdapter *get_adapter(pl_d3d11 d3d11, LUID adapter_luid)
-{
-    struct d3d11_ctx *ctx = PL_PRIV(d3d11);
-    IDXGIFactory1 *factory = NULL;
-    IDXGIAdapter1 *adapter1 = NULL;
-    IDXGIAdapter *adapter = NULL;
-    HRESULT hr;
-
-    if (!pCreateDXGIFactory1) {
-        PL_FATAL(ctx, "Failed to load dxgi.dll");
-        goto error;
-    }
-    D3D(pCreateDXGIFactory1(&IID_IDXGIFactory1, (void **) &factory));
-
-    for (int i = 0;; i++) {
-        hr = IDXGIFactory1_EnumAdapters1(factory, i, &adapter1);
-        if (hr == DXGI_ERROR_NOT_FOUND)
-            break;
-        if (FAILED(hr)) {
-            PL_FATAL(ctx, "Failed to enumerate adapters");
-            goto error;
-        }
-
-        DXGI_ADAPTER_DESC1 desc;
-        D3D(IDXGIAdapter1_GetDesc1(adapter1, &desc));
-        if (desc.AdapterLuid.LowPart == adapter_luid.LowPart &&
-            desc.AdapterLuid.HighPart == adapter_luid.HighPart)
-        {
-            break;
-        }
-
-        SAFE_RELEASE(adapter1);
-    }
-    if (!adapter1) {
-        PL_FATAL(ctx, "Adapter with LUID %08lx%08lx not found",
-                 adapter_luid.HighPart, adapter_luid.LowPart);
-        goto error;
-    }
-
-    D3D(IDXGIAdapter1_QueryInterface(adapter1, &IID_IDXGIAdapter,
-                                     (void **) &adapter));
-
-error:
-    SAFE_RELEASE(factory);
-    SAFE_RELEASE(adapter1);
-    return adapter;
-}
-
 static bool has_sdk_layers(void)
 {
     // This will fail if the SDK layers aren't installed
@@ -176,7 +102,7 @@ static ID3D11Device *create_device(struct pl_d3d11_t *d3d11,
     if (params->adapter) {
         adapter = params->adapter;
     } else if (!is_null_luid(params->adapter_luid)) {
-        adapter = get_adapter(d3d11, params->adapter_luid);
+        adapter = (IDXGIAdapter *) pl_dxgi_get_adapter(ctx->log, params->adapter_luid);
         release_adapter = true;
     }
 
@@ -267,49 +193,6 @@ error:
     return dev;
 }
 
-static void init_debug_layer(struct d3d11_ctx *ctx, bool leak_check)
-{
-#ifdef PL_HAVE_DXGI_DEBUG
-    if (!pDXGIGetDebugInterface)
-        d3d11_load();
-
-    if (!pDXGIGetDebugInterface)
-        goto error;
-
-    D3D(pDXGIGetDebugInterface(&IID_IDXGIInfoQueue, (void **) &ctx->iqueue));
-
-    // Push empty filter to get everything
-    IDXGIInfoQueue_PushStorageFilter(ctx->iqueue, DXGI_DEBUG_ALL,
-                                     &(DXGI_INFO_QUEUE_FILTER){0});
-
-    // Filter some annoying D3D11 messages
-    DXGI_INFO_QUEUE_MESSAGE_ID deny_ids[] = {
-        // This false-positive error occurs every time we Draw() with a shader
-        // that samples from a texture format that only supports point sampling.
-        // Since we already use CheckFormatSupport to know which formats can be
-        // linearly sampled from, we shouldn't ever bind a non-point sampler to
-        // a format that doesn't support it.
-        D3D11_MESSAGE_ID_DEVICE_DRAW_RESOURCE_FORMAT_SAMPLE_UNSUPPORTED,
-    };
-    DXGI_INFO_QUEUE_FILTER filter = {
-        .DenyList = {
-            .NumIDs = PL_ARRAY_SIZE(deny_ids),
-            .pIDList = deny_ids,
-        },
-    };
-    IDXGIInfoQueue_PushStorageFilter(ctx->iqueue, DXGI_DEBUG_D3D11, &filter);
-
-    IDXGIInfoQueue_SetMessageCountLimit(ctx->iqueue, DXGI_DEBUG_D3D11, -1);
-    IDXGIInfoQueue_SetMessageCountLimit(ctx->iqueue, DXGI_DEBUG_DXGI, -1);
-
-    if (leak_check)
-        D3D(pDXGIGetDebugInterface(&IID_IDXGIDebug, (void **) &ctx->debug));
-
-error:
-    return;
-#endif
-}
-
 void pl_d3d11_destroy(pl_d3d11 *ptr)
 {
     pl_d3d11 d3d11 = *ptr;
@@ -322,19 +205,7 @@ void pl_d3d11_destroy(pl_d3d11 *ptr)
     SAFE_RELEASE(ctx->dev);
     SAFE_RELEASE(ctx->dxgi_dev);
 
-#ifdef PL_HAVE_DXGI_DEBUG
-    if (ctx->debug) {
-        // Report any leaked objects
-        pl_d3d11_flush_message_queue(ctx, "After destroy");
-        IDXGIDebug_ReportLiveObjects(ctx->debug, DXGI_DEBUG_ALL, DXGI_DEBUG_RLO_DETAIL);
-        pl_d3d11_flush_message_queue(ctx, "After leak check");
-        IDXGIDebug_ReportLiveObjects(ctx->debug, DXGI_DEBUG_ALL, DXGI_DEBUG_RLO_SUMMARY);
-        pl_d3d11_flush_message_queue(ctx, "After leak summary");
-    }
-
-    SAFE_RELEASE(ctx->debug);
-    SAFE_RELEASE(ctx->iqueue);
-#endif
+    pl_dxgi_debug_uninit(&ctx->dbg);
 
     pl_free_ptr((void **) ptr);
 }
@@ -367,7 +238,7 @@ pl_d3d11 pl_d3d11_create(pl_log log, const struct pl_d3d11_params *params)
     {
         // Do not report live object on pl_d3d11_destroy if device was created
         // externally, it makes no sense as there will be a lot of things alive.
-        init_debug_layer(ctx, !params->device);
+        pl_dxgi_debug_init(&ctx->dbg, log, &pl_d3d11_debug_params, !params->device);
     }
 
     D3D(ID3D11Device_QueryInterface(d3d11->device, &IID_IDXGIDevice1,
@@ -390,86 +261,20 @@ pl_d3d11 pl_d3d11_create(pl_log log, const struct pl_d3d11_params *params)
     PL_INFO(ctx, "Using Direct3D 11 feature level %u_%u",
             ((unsigned) fl) >> 12, (((unsigned) fl) >> 8) & 0xf);
 
-    char *dev_name = NULL;
-    UINT vendor_id, device_id, revision, subsys_id;
-    LUID adapter_luid;
-    UINT flags;
-
-    if (adapter2) {
-        // DXGI 1.2 IDXGIAdapter2::GetDesc2 is preferred over the DXGI 1.1
-        // version because it reports the real adapter information when using
-        // feature level 9 hardware
-        DXGI_ADAPTER_DESC2 desc;
-        D3D(IDXGIAdapter2_GetDesc2(adapter2, &desc));
-
-        dev_name = pl_to_utf8(NULL, desc.Description);
-        vendor_id = desc.VendorId;
-        device_id = desc.DeviceId;
-        revision = desc.Revision;
-        subsys_id = desc.SubSysId;
-        adapter_luid = desc.AdapterLuid;
-        flags = desc.Flags;
-    } else {
-        DXGI_ADAPTER_DESC1 desc;
-        D3D(IDXGIAdapter1_GetDesc1(adapter, &desc));
-
-        dev_name = pl_to_utf8(NULL, desc.Description);
-        vendor_id = desc.VendorId;
-        device_id = desc.DeviceId;
-        revision = desc.Revision;
-        subsys_id = desc.SubSysId;
-        adapter_luid = desc.AdapterLuid;
-        flags = desc.Flags;
-    }
-
-    PL_INFO(ctx, "Direct3D 11 device properties:");
-    PL_INFO(ctx, "    Device Name: %s", dev_name);
-    PL_INFO(ctx, "    Device ID: %04x:%04x (rev %02x)",
-            vendor_id, device_id, revision);
-    PL_INFO(ctx, "    Subsystem ID: %04x:%04x",
-            LOWORD(subsys_id), HIWORD(subsys_id));
-    PL_INFO(ctx, "    LUID: %08lx%08lx",
-            adapter_luid.HighPart, adapter_luid.LowPart);
-    pl_free(dev_name);
-
-    LARGE_INTEGER version;
-    hr = IDXGIAdapter1_CheckInterfaceSupport(adapter, &IID_IDXGIDevice, &version);
-    if (SUCCEEDED(hr)) {
-        PL_INFO(ctx, "    Driver version: %u.%u.%u.%u",
-                HIWORD(version.HighPart), LOWORD(version.HighPart),
-                HIWORD(version.LowPart), LOWORD(version.LowPart));
-    }
-
     // Note: DXGI_ADAPTER_FLAG_SOFTWARE doesn't exist before Windows 8, but we
     // also set d3d11->software in create_device if we pick WARP ourselves
-    if (flags & DXGI_ADAPTER_FLAG_SOFTWARE)
-        d3d11->software = true;
-
-    // If the primary display adapter is a software adapter, the
-    // DXGI_ADAPTER_FLAG_SOFTWARE flag won't be set, but the device IDs should
-    // still match the Microsoft Basic Render Driver
-    if (vendor_id == 0x1414 && device_id == 0x8c)
+    bool software;
+    if (!pl_dxgi_log_adapter(log, adapter, "Direct3D 11", &software))
+        goto error;
+    if (software)
         d3d11->software = true;
 
     if (d3d11->software) {
         bool external_adapter = params->device || params->adapter ||
                                 !is_null_luid(params->adapter_luid);
-
-        // The allow_software flag only applies if the API user didn't manually
-        // specify an adapter or a device
-        if (!params->allow_software && !external_adapter) {
-            // If we got this far with allow_software set, the primary adapter
-            // must be a software adapter
-            PL_ERR(ctx, "Primary adapter is a software adapter");
+        if (!pl_dxgi_check_software(log, external_adapter, params->allow_software,
+                                    params->force_software))
             goto error;
-        }
-
-        // If a software adapter was manually specified, don't show a warning
-        enum pl_log_level level = PL_LOG_WARN;
-        if (external_adapter || params->force_software)
-            level = PL_LOG_INFO;
-
-        PL_MSG(ctx, level, "Using a software adapter");
     }
 
     d3d11->gpu = pl_gpu_create_d3d11(ctx, params);

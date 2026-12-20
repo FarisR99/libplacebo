@@ -69,7 +69,7 @@ pl_swapchain pl_opengl_create_swapchain(pl_opengl pl_gl,
     pl_mutex_init(&p->lock);
     p->impl = opengl_swapchain;
     p->params = *params;
-    p->has_sync = pl_opengl_has_ext(pl_gl, "GL_ARB_sync");
+    p->has_sync = gl_test_ext(gpu, "GL_ARB_sync", 32, 30);
     p->gl = pl_gl;
     p->csp = pl_color_space_srgb;
     p->colorspace = EGL_NONE;
@@ -82,9 +82,16 @@ static void gl_sw_destroy(pl_swapchain sw)
 {
     pl_gpu gpu = sw->gpu;
     struct priv *p = PL_PRIV(sw);
+    struct gl_ctx *glctx = PL_PRIV(p->gl);
+    const gl_funcs *gl = &glctx->func;
 
     pl_gpu_flush(gpu);
     pl_tex_destroy(gpu, &p->fb);
+    if (p->vsync_fences.num && gl_make_current(p->gl)) {
+        for (int i = 0; i < p->vsync_fences.num; i++)
+            gl->DeleteSync(p->vsync_fences.elem[i]);
+        gl_release_current(p->gl);
+    }
     pl_mutex_destroy(&p->lock);
     pl_free((void *) sw);
 }
@@ -331,7 +338,7 @@ static bool gl_sw_submit_frame(pl_swapchain sw)
     }
 
     pl_assert(p->frame_started);
-    if (p->has_sync && p->params.max_swapchain_depth) {
+    if (p->has_sync && p->params.max_swapchain_depth && p->params.swap_buffers) {
         GLsync fence = gl->FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         if (fence)
             PL_ARRAY_APPEND(sw, p->vsync_fences, fence);

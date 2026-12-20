@@ -105,12 +105,6 @@ void pl_d3d11_timer_end(pl_gpu gpu, pl_timer timer)
         timer->pending++;
 }
 
-static uint64_t timestamp_to_ns(uint64_t timestamp, uint64_t freq)
-{
-    static const uint64_t ns_per_s = 1000000000llu;
-    return timestamp / freq * ns_per_s + timestamp % freq * ns_per_s / freq;
-}
-
 static uint64_t d3d11_timer_query(pl_gpu gpu, pl_timer timer)
 {
     struct pl_gpu_d3d11 *p = PL_PRIV(gpu);
@@ -153,7 +147,7 @@ static uint64_t d3d11_timer_query(pl_gpu gpu, pl_timer timer)
         timer->pending--;
         pl_d3d11_flush_message_queue(ctx, "After timer query");
 
-        uint64_t ns = timestamp_to_ns(end - start, dj.Frequency);
+        uint64_t ns = pl_dxgi_timestamp_to_ns(end - start, dj.Frequency);
         return PL_MAX(ns, 1);
 
     error:
@@ -387,8 +381,8 @@ static void probe_max_tex_dim(struct pl_gpu_t *gpu)
             .pIDList = deny_ids,
         },
     };
-    if (ctx->iqueue)
-        IDXGIInfoQueue_PushStorageFilter(ctx->iqueue, DXGI_DEBUG_D3D11, &filter);
+    if (ctx->dbg.iqueue)
+        IDXGIInfoQueue_PushStorageFilter(ctx->dbg.iqueue, DXGI_DEBUG_D3D11, &filter);
 #endif
 
     for (uint32_t dim = gpu->limits.max_tex_1d_dim * 2; dim <= hard_cap; dim *= 2) {
@@ -414,8 +408,8 @@ static void probe_max_tex_dim(struct pl_gpu_t *gpu)
     }
 
 #ifdef PL_HAVE_DXGI_DEBUG
-    if (ctx->iqueue)
-        IDXGIInfoQueue_PopStorageFilter(ctx->iqueue, DXGI_DEBUG_D3D11);
+    if (ctx->dbg.iqueue)
+        IDXGIInfoQueue_PopStorageFilter(ctx->dbg.iqueue, DXGI_DEBUG_D3D11);
 #endif
 }
 
